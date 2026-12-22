@@ -525,6 +525,15 @@ function buildSky(palette, random) {
   } };
 }
 
+// The cutlass trail is a flat ring segment around the pirate. YXZ applies the facing last, so the
+// same right-to-left cut plays in front of the pirate at every heading; sweep runs 0 to 1.
+export const SLASH_ARC = Math.PI * .5;
+export function orientSlash(object, yaw = 0, sweep = 0) {
+  const center = lerp(-.12, -.88, clamp(sweep, 0, 1)) * Math.PI;
+  object.rotation.set(Math.PI / 2, yaw, center - SLASH_ARC / 2, 'YXZ');
+  return object;
+}
+
 // Resources flagged userData.shared (the player-character GLB's geometry and
 // texture, reused by every pirate on screen) outlive any one object.
 function disposeObject(object, preserveMaterials = new Set()) {
@@ -893,10 +902,18 @@ export function createWorld(canvas, { quality = 'high' } = {}) {
       if (Number.isFinite(event.x) && Number.isFinite(event.z)) { pulse(event.x, event.z, '#b8eff2', event.radius || 4, .65); burst(event.x, (event.y || heightAt(event.x, event.z)) + .3, event.z, '#a2e5ed', 28, 1.9); }
     } else if (event.kind === 'melee') {
       const player = latestState?.players?.find(p => p.id === event.playerId);
-      if (player) {
-        const slash = new THREE.Mesh(new THREE.TorusGeometry(1.8, .09, 4, 18, Math.PI * .8), new THREE.MeshBasicMaterial({ color: '#fff2c1', transparent: true, opacity: 1, side: THREE.DoubleSide, depthWrite: false }));
-        slash.position.set(player.x, player.y + 1.0, player.z); slash.rotation.set(Math.PI / 2, player.yaw, -.5);
-        addEffect(slash, .22, (object, age) => { object.rotation.z += .18; object.material.opacity = 1 - age / .22; });
+      if (player && realmOf(player) === activeRealm()) {
+        const model = players.get(player.id), pose = model?.group || player;
+        model?.melee?.();
+        const slash = new THREE.Mesh(new THREE.TorusGeometry(1.8, .05, 4, 18, SLASH_ARC), new THREE.MeshBasicMaterial({ color: '#fff2c1', transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+        slash.name = 'cutlass-slash'; slash.position.copy(pose.position || player); slash.position.y += 1.75;
+        orientSlash(slash, event.yaw ?? player.yaw, 0);
+        // Trails the blade: hidden through the wind-up, then across from right to left and gone.
+        addEffect(slash, .30, (object, age) => {
+          const sweep = clamp((age - .07) / .16, 0, 1);
+          orientSlash(object, event.yaw ?? player.yaw, sweep);
+          object.material.opacity = sweep > 0 ? .9 * (1 - sweep * sweep) : 0;
+        });
       }
     } else if (event.kind === 'victory' || event.kind === 'phase' && event.phase === 'victory') {
       const p = latestLocal || BEACON;

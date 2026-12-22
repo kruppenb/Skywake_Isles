@@ -59,6 +59,8 @@ $output = Join-Path $repo 'client/assets/player-character/navigator-female.glb'
   --smooth-face 1 `
   --out $output
 if ($LASTEXITCODE -ne 0) { throw 'Blender character build failed.' }
+& node (Join-Path $PSScriptRoot 'grade_coat.mjs') $output
+if ($LASTEXITCODE -ne 0) { throw 'Coat grading failed.' }
 & node (Join-Path $PSScriptRoot 'manifest.mjs') $output `
   (Join-Path $repo 'client/assets/player-character/female-manifest.json') --female
 if ($LASTEXITCODE -ne 0) { throw 'Female manifest generation failed.' }

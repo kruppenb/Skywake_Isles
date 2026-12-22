@@ -6,6 +6,7 @@ import { skyBossAtRay } from './sky-finale.js';
 import { createAudio } from './audio.js';
 import { LocalPrediction, RenderClock, PREDICTION_STEP } from './prediction.js';
 import { weaponPresentation } from './weapon-presentation.js';
+import { preloadPlayerCharacters } from './player-character.js';
 import { SEED, SHRINES, CHESTS, heightAt, shipAt } from '/shared/world.js';
 import { SHIP_GUNS, GUN_COOLDOWN, GUN_RANGE, gunAim, gunMuzzle } from '/shared/airship.js';
 import { WEAPON_ORDER, WEAPONS, RARITIES, weaponStats } from '/shared/weapons.js';
@@ -81,6 +82,8 @@ try {
   ui.fatal('Your browser could not start the 3D island. Enable hardware acceleration or try a current version of Chrome, Edge, or Firefox. ' + error.message);
   throw error;
 }
+
+preloadPlayerCharacters(ui.character);
 
 input = createInput(canvas, {
   onAction: performAction,

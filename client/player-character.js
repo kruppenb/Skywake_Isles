@@ -39,8 +39,8 @@ import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { WEAPON_ORDER, WEAPONS } from '../shared/weapons.js';
 import { KNOCK_DURATION } from '../shared/encounters.js';
 import { normalizeCharacter } from '../shared/characters.js';
-import { buildPirate, buildWeapon, buildGlider, WEAPON_HANDLING } from './models.js';
-import { upgradeWeapon } from './weapon-models.js';
+import { buildPirate, buildWeapon, buildGlider, buildCutlass, WEAPON_HANDLING } from './models.js';
+import { upgradeWeapon, loadWeaponAsset } from './weapon-models.js';
 import { sampleReloadAnimation } from './reload-animation.js';
 
 export const NAVIGATOR_URL = '/assets/player-character/navigator-meshy.glb';
@@ -49,9 +49,13 @@ export const CREW_MASK_CONVENTION = 'baseColorAlpha';
 const DEFAULT_REFERENCE = [0.7, 0.4, 0.35];
 
 // ------------------------------------------------------------------ crew tint --
+// The Meshy atlases pack hundreds of small charts edge to edge with no gutter, so the mip levels
+// drawn at gameplay distance blend unrelated neighbours (gold flecks across a navy coat). Sampling
+// a sharper level keeps each chart its own colour; anisotropy does the same at grazing angles.
+const CREW_LOD_BIAS = -1.5, CREW_ANISOTROPY = 8;
 const CREW_MAP_FRAGMENT = /* glsl */`
 #ifdef USE_MAP
-	vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+	vec4 sampledDiffuseColor = texture2D( map, vMapUv, CREW_LOD_BIAS );
 	vec3 crewRecolored = clamp( sampledDiffuseColor.rgb / max( crewReference, vec3( 0.02 ) ) * crewTint, 0.0, 1.0 );
 	diffuseColor.rgb *= mix( sampledDiffuseColor.rgb, crewRecolored, sampledDiffuseColor.a );
 #endif
@@ -77,7 +81,7 @@ export function installCrewTint(material, hex = '#eb785d') {
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 crewTint;\nuniform vec3 crewReference;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 crewTint;\nuniform vec3 crewReference;\n#define CREW_LOD_BIAS ' + CREW_LOD_BIAS.toFixed(2))
       .replace('#include <map_fragment>', CREW_MAP_FRAGMENT);
   };
   material.customProgramCacheKey = () => 'skywake-crew-mask';
@@ -98,7 +102,7 @@ export function crewTintHex(material) {
 }
 
 // ------------------------------------------------------------------- loading --
-const assetPromises = new Map();
+const assetPromises = new Map(), loadedAssets = new Map();
 let warned = false;
 
 // Loads the GLB once per page. Geometry and texture are flagged shared so world.js's disposal of
@@ -112,10 +116,12 @@ export function loadNavigatorAsset(url = NAVIGATOR_URL) {
         node.geometry.userData.shared = true;
         for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
           material.userData.shared = true;
-          if (material.map) material.map.userData.shared = true;
+          if (material.map) { material.map.userData.shared = true; material.map.anisotropy = CREW_ANISOTROPY; }
         }
       });
-      return { scene: gltf.scene, animations: gltf.animations, url: requestedUrl };
+      const loaded = { scene: gltf.scene, animations: gltf.animations, url: requestedUrl };
+      loadedAssets.set(requestedUrl, loaded);
+      return loaded;
     });
     // A failed request is specific to this URL.  Retrying it must work, while a
     // healthy male/female entry remains available to the other variant.
@@ -123,6 +129,15 @@ export function loadNavigatorAsset(url = NAVIGATOR_URL) {
     assetPromises.set(requestedUrl, promise);
   }
   return assetPromises.get(requestedUrl);
+}
+
+// Fetches both pirates and every gun while the player is still on the welcome screen, the likely
+// choice first, so nobody boards as the procedural stand-in. A failure here is silent: building a
+// pirate asks again and reports it.
+export async function preloadPlayerCharacters(character = 'male') {
+  const urls = normalizeCharacter(character) === 'female' ? [FEMALE_NAVIGATOR_URL, NAVIGATOR_URL] : [NAVIGATOR_URL, FEMALE_NAVIGATOR_URL];
+  await loadNavigatorAsset(urls[0]).catch(() => {});
+  await Promise.allSettled([loadNavigatorAsset(urls[1]), ...WEAPON_ORDER.map(kind => loadWeaponAsset(kind))]);
 }
 
 function canLoadInThisRuntime() {
@@ -192,6 +207,13 @@ const DOWNED_SWIMMING = {
   head: { kneel: [-.30, 0, 0], lying: [-.20, .30, .10] },
   shadowStretch: 0,
 };
+// Cutlass swing, seconds and radians: a forehand cut in a plane tilted from high right to low
+// left. The blade leaves with the wind-up and is put away before the server's .6 s cooldown ends.
+export const CUTLASS_SWING = .42;
+const CUT_DRAW = .07, CUT_START = .05, CUT_TIME = .20, CUT_RETURN = .28;
+const CUT_FROM = 1.30, CUT_TO = -1.05, CUT_TILT = .55;
+const CUT_LEFT = new THREE.Vector3(-Math.cos(CUT_TILT), -Math.sin(CUT_TILT), 0);
+const CUT_NORMAL = new THREE.Vector3(-Math.sin(CUT_TILT), Math.cos(CUT_TILT), 0);
 const BONE_NAMES = {
   hips: 'Hips', trunk: 'Spine02', spine: 'Spine', head: 'Head', stow: 'stow_back',
   shoulder: { L: 'LeftShoulder', R: 'RightShoulder' }, upper: { L: 'LeftArm', R: 'RightArm' },
@@ -243,30 +265,52 @@ function addGliderGripMorph(mesh) {
   mesh.geometry = geometry; mesh.updateMorphTargets();
 }
 
-// The navigator arrives as one skinned mesh.  Sunken Reach keeps the authored
-// head, tricorn, coat, arms and weapon skeleton, then removes triangles led by
-// either leg's skin weights.  This is a true waist cut (not a bubble or an
-// opaque cover): the articulated tail added by mermaid.js occupies the exposed
-// hem and no concealed boots can appear during an animation blend.
+// The navigator arrives as one skinned mesh. Sunken Reach keeps the authored head, tricorn, coat,
+// arms and weapon skeleton, and ends the body in one level hem just below the hips, where the
+// articulated tail added by mermaid.js takes over. The cut is a plane in the rest pose, not a
+// skin-weight threshold, so no torn cloth or trouser scraps are left hanging; what stays above it
+// follows the pelvis alone, so the idle stance's thighs cannot pull the hem out of shape.
+const HEM_BELOW_HIPS = .12;
 function trimNavigatorLegs(mesh) {
-  const geometry = mesh.geometry, index = geometry.index, skinIndex = geometry.attributes.skinIndex, skinWeight = geometry.attributes.skinWeight;
-  if (!skinIndex || !skinWeight) return;
-  const legBones = new Set(mesh.skeleton.bones.map((bone, i) => /^(Left|Right)(UpLeg|Leg|Foot|Toe)/.test(bone.name) ? i : -1).filter(i => i >= 0));
-  if (!legBones.size) return;
-  const weightAt = vertex => {
-    let total = 0;
-    for (let channel = 0; channel < 4; channel++) if (legBones.has(skinIndex.getComponent(vertex, channel))) total += skinWeight.getComponent(vertex, channel);
-    return total;
-  };
-  const kept = [], count = index ? index.count : geometry.attributes.position.count;
-  for (let i = 0; i < count; i += 3) {
-    const a = index ? index.getX(i) : i, b = index ? index.getX(i + 1) : i + 1, c = index ? index.getX(i + 2) : i + 2;
-    // Removing any triangle dominated by a leg leaves the coat/pelvis hem in
-    // place and avoids triangles that stretch from the waist to a hidden boot.
-    if (Math.max(weightAt(a), weightAt(b), weightAt(c)) < .42) kept.push(a, b, c);
+  const source = mesh.geometry, bones = mesh.skeleton.bones;
+  if (!source.attributes.skinIndex || !source.attributes.skinWeight) return;
+  const indicesOf = pattern => new Set(bones.map((bone, i) => pattern.test(bone.name) ? i : -1).filter(i => i >= 0));
+  const legBones = indicesOf(/^(Left|Right)(UpLeg|Leg|Foot|Toe)/), armBones = indicesOf(/^(Left|Right)(Arm|ForeArm|Hand)|grip/);
+  const hipsIndex = bones.findIndex(bone => bone.name === BONE_NAMES.hips);
+  if (!legBones.size || hipsIndex < 0) return;
+  const geometry = source.clone(); geometry.userData.shared = false;
+  const position = geometry.attributes.position, skinIndex = geometry.attributes.skinIndex, skinWeight = geometry.attributes.skinWeight;
+  // Stored vertices are in bind space; every joint carries them to the rest pose by the same matrix.
+  const toRest = new THREE.Matrix4().multiplyMatrices(bones[hipsIndex].matrixWorld, mesh.skeleton.boneInverses[hipsIndex]).multiply(mesh.bindMatrix);
+  const fromRest = toRest.clone().invert(), point = new THREE.Vector3();
+  const hem = bones[hipsIndex].getWorldPosition(new THREE.Vector3()).y - HEM_BELOW_HIPS;
+  const below = new Uint8Array(position.count);
+  for (let i = 0; i < position.count; i++) {
+    let arm = 0;
+    for (let channel = 0; channel < 4; channel++) {
+      const joint = skinIndex.getComponent(i, channel);
+      if (armBones.has(joint)) arm += skinWeight.getComponent(i, channel);
+      else if (legBones.has(joint)) skinIndex.setComponent(i, channel, hipsIndex);
+    }
+    // The rest pose hangs the hands beside the thighs; they are never part of the hem.
+    if (arm > .5) continue;
+    point.fromBufferAttribute(position, i).applyMatrix4(toRest);
+    if (point.y < hem) below[i] = 1;
   }
-  const trimmed = geometry.clone(); trimmed.setIndex(kept); trimmed.computeBoundingSphere(); trimmed.userData.shared = false;
-  mesh.geometry.dispose(); mesh.geometry = trimmed;
+  const index = geometry.index, count = index ? index.count : position.count, kept = [], level = new Set();
+  for (let i = 0; i < count; i += 3) {
+    const face = [0, 1, 2].map(corner => index ? index.getX(i + corner) : i + corner);
+    if (face.every(vertex => below[vertex])) continue;
+    kept.push(...face);
+    for (const vertex of face) if (below[vertex]) level.add(vertex);
+  }
+  // Triangles crossing the plane are drawn up to it instead of leaving a saw-tooth edge.
+  for (const vertex of level) {
+    point.fromBufferAttribute(position, vertex).applyMatrix4(toRest); point.y = hem; point.applyMatrix4(fromRest);
+    position.setXYZ(vertex, point.x, point.y, point.z);
+  }
+  geometry.setIndex(kept); geometry.computeBoundingSphere();
+  mesh.geometry = geometry;
 }
 
 // ------------------------------------------------------------------ builder --
@@ -274,24 +318,34 @@ export function buildPlayerCharacter(palette, color = '#eb785d', { character = '
   const variant = normalizeCharacter(character);
   const assetUrl = typeof url === 'string' && url ? url : variant === 'female' ? FEMALE_NAVIGATOR_URL : NAVIGATOR_URL;
   const group = new THREE.Group(); group.name = 'pirate'; group.userData.kind = 'pirate'; group.userData.character = variant;
-  let fallback = buildPirate(palette, color, { character: variant }); group.add(fallback.group);
-  if (swimming) {
-    fallback.group.getObjectByName('left-hip')?.removeFromParent();
-    fallback.group.getObjectByName('right-hip')?.removeFromParent();
+  let fallback = null, navigator = null, disposed = false, crewColor = color;
+  const attach = loaded => {
+    try {
+      navigator = buildNavigator(loaded, palette, crewColor, group, { swimming });
+      return true;
+    } catch (error) {
+      if (!warned) { warned = true; console.warn('navigator rig unusable, keeping the procedural pirate', error); }
+      group.getObjectByName('navigator-figure')?.removeFromParent();
+      return false;
+    }
+  };
+  const announce = () => { if (!disposed) group.dispatchEvent({ type: 'character-ready', character: variant, url: assetUrl, swimming }); };
+  // Every dive and return builds a new body. An asset already in memory is attached at once, so
+  // those swaps never draw the stand-in for a frame; listeners still hear about it afterwards.
+  const loadedAsset = asset || loadedAssets.get(assetUrl);
+  if (loadedAsset && attach(loadedAsset)) queueMicrotask(announce);
+  else {
+    fallback = buildPirate(palette, color, { character: variant }); group.add(fallback.group);
+    if (swimming) {
+      fallback.group.getObjectByName('left-hip')?.removeFromParent();
+      fallback.group.getObjectByName('right-hip')?.removeFromParent();
+    }
   }
-  let navigator = null, disposed = false, crewColor = color;
-  const ready = asset ? Promise.resolve(asset) : canLoadInThisRuntime() ? loadNavigatorAsset(assetUrl) : null;
-  if (ready) {
-    ready.then(loaded => {
-      if (disposed) return;
-      try {
-        navigator = buildNavigator(loaded, palette, crewColor, group, { swimming });
-      } catch (error) {
-        if (!warned) { warned = true; console.warn('navigator rig unusable, keeping the procedural pirate', error); }
-        return;
-      }
+  if (!loadedAsset && canLoadInThisRuntime()) {
+    loadNavigatorAsset(assetUrl).then(loaded => {
+      if (disposed || !attach(loaded)) return;
       group.remove(fallback.group); disposeProcedural(fallback.group); fallback = null;
-      group.dispatchEvent({ type: 'character-ready', character: variant, url: assetUrl, swimming });
+      announce();
     }, error => {
       if (!warned) { warned = true; console.warn(`player character ${assetUrl} failed to load, keeping the procedural pirate`, error); }
     });
@@ -302,6 +356,7 @@ export function buildPlayerCharacter(palette, color = '#eb785d', { character = '
     get kind() { return navigator ? 'navigator' : 'procedural'; },
     animate(time, speed, player, pose) { (navigator || fallback).animate(time, speed, player, pose); },
     fire(weapon) { (navigator || fallback).fire(weapon); },
+    melee() { navigator?.melee(); },
     getMuzzle(target) { return (navigator || fallback).getMuzzle(target); },
     setCrewColor(hex) {
       if (typeof hex !== 'string') return;
@@ -404,8 +459,9 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
     weaponRig.add(anchor); arm.anchor = anchor;
   }
   const { group: glider, grips } = buildGlider(palette, color); group.add(glider);
+  const cutlass = buildCutlass(palette); torso.add(cutlass);
   const gripMeshes = [];
-  root.traverse(node => { if (node.isSkinnedMesh) { addGliderGripMorph(node); if (swimming) trimNavigatorLegs(node); gripMeshes.push(node); } });
+  root.traverse(node => { if (node.isSkinnedMesh) { if (swimming) trimNavigatorLegs(node); addGliderGripMorph(node); gripMeshes.push(node); } });
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(.70, 20), new THREE.MeshBasicMaterial({
     color: '#183c46', transparent: true, opacity: .20, depthWrite: false }));
   shadow.name = 'pirate-contact-shadow'; shadow.rotation.x = -Math.PI / 2; shadow.position.y = .025; group.add(shadow);
@@ -441,6 +497,8 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
 
   let cycle = 0, locomotion = 0, sprint = 0, aiming = 0, glideBlend = 0, knockBlend = 0, recoil = 0;
   let kneel = 0, topple = 0, downTime = 0, riseTime = Infinity, riseFromKneel = 0, riseFromTopple = 0, wasKnocked = false;
+  let swingTime = Infinity;
+  const cutRadial = new THREE.Vector3(), cutTangent = new THREE.Vector3(), cutWrist = new THREE.Vector3(), cutFingers = new THREE.Vector3();
   let equipped = 'flintlock', stowed = false;
   let previousReloadUntil = 0, cancelledReloadUntil = 0;
   const gliderToFigure = new THREE.Matrix4(), figureMatrixInv = new THREE.Matrix4(), figureLocalInv = new THREE.Matrix4();
@@ -553,6 +611,9 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
     wasKnocked = knocked;
     knockBlend = Math.max(kneel, topple);
     stowed = falling || knockBlend > 0;
+    swingTime = stowed || mounted ? Infinity : swingTime + dt;
+    const swing01 = smooth((swingTime - CUT_START) / CUT_TIME);
+    const swingBlend = swingTime < CUTLASS_SWING ? smooth(swingTime / CUT_DRAW) * (1 - smooth((swingTime - CUT_RETURN) / (CUTLASS_SWING - CUT_RETURN))) : 0;
 
     // The game exaggerates travel speed; preserve a readable run instead of
     // accelerating the legs without limit. Both clips share the same footfall.
@@ -604,9 +665,13 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
       bendInFigure(bones.trunk, downed.trunk, spineQuat);
       bendInFigure(bones.spine, downed.spine, spineQuat);
       bones.trunk.updateMatrixWorld(true);
+    } else if (swingBlend > 0) {
+      // The chest winds up to the right and follows the blade across.
+      rotateInFigure(bones.trunk, parentFrame(bones.trunk, parentQuat), UP, THREE.MathUtils.lerp(-.40, .45, swing01) * swingBlend, spineQuat);
+      bones.trunk.updateMatrixWorld(true);
     }
     const lookPitch = (Number.isFinite(player.pitch) ? player.pitch : 0) * .30 * (1 - knockBlend)
-      + mix3(downed.head.kneel[0], downed.head.lying[0]) + Math.sin(time * 1.1) * .05 * topple;
+      + mix3(downed.head.kneel[0], downed.head.lying[0]) + (pose.headLift || 0) * (1 - knockBlend) + Math.sin(time * 1.1) * .05 * topple;
     rotateInFigure(bones.head, parentFrame(bones.head, parentQuat), AXIS_X, lookPitch, headQuat);
     if (knockBlend > 0) {
       rotateInFigure(bones.head, parentQuat, AXIS_Z, mix3(downed.head.kneel[1], downed.head.lying[1]), headQuat);
@@ -624,6 +689,11 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
       handling.stance[2] - steepness * .055 + Math.min(0, Math.sin(pitch)) * .22 + recoil * .025 - reload.work * (equipped === 'longshot' ? .18 : .09));
     weaponRig.position.sub(PROCEDURAL_SHOULDER).multiply(stanceScale).add(PROCEDURAL_SHOULDER);
     weaponRig.rotation.set(pitch + recoil * .055 * (1 - reload.work) - knockBlend * .05, .30 * reload.work, reload.roll * reload.work);
+    if (swingBlend > 0) {
+      // The support hand alone keeps the gun, tucked down and across, clear of the cutting arm.
+      weaponRig.position.x -= .16 * swingBlend; weaponRig.position.y -= .16 * swingBlend; weaponRig.position.z += .08 * swingBlend;
+      weaponRig.rotation.x = THREE.MathUtils.lerp(weaponRig.rotation.x, -.35, swingBlend); weaponRig.rotation.y += .55 * swingBlend;
+    }
     for (const arm of arms) {
       arm.anchor.position.fromArray(arm.side < 0 ? reload.hand : anchors.right);
       arm.anchor.position.add(arm.side > 0 ? FIRING_HAND_OFFSET : SUPPORT_HAND_OFFSET);
@@ -649,13 +719,16 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
       for (const arm of arms) {
         arm.wrist.copy(arm.anchor.position).applyMatrix4(weaponRig.matrix);
         arm.direction.copy(arm.wrist).sub(arm.shoulder);
+        if (arm.side > 0 && swingBlend > 0) continue;
         const reachable = arm.direction.length(), maximum = arm.upperLength + arm.lowerLength - .025;
         if (reachable > maximum) weaponRig.position.addScaledVector(arm.direction, -(reachable - maximum) / reachable);
       }
     }
     weaponRig.updateMatrix();
     glider.visible = falling; glider.rotation.z = Math.sin(time * 1.8) * .018;
-    for (const mesh of gripMeshes) mesh.morphTargetInfluences[0] = falling ? 1 : 0;
+    // Fingers close on whatever the hands hold; only a mounted or fallen pirate opens them.
+    const curl = falling ? 1 : mounted ? 0 : 1 - knockBlend;
+    for (const mesh of gripMeshes) mesh.morphTargetInfluences[0] = curl;
     if (falling) { glider.updateMatrix(); gliderToFigure.copy(figure.matrix).invert().multiply(glider.matrix); }
     for (const [kind, weapon] of weaponEntries) {
       weapon.group.visible = !mounted && !stowed && equipped === kind;
@@ -712,6 +785,17 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
       else if (arm.side > 0) arm.bend.set(.82 - aiming * .08, -1.2, -.08);
       else if (equipped === 'flintlock') arm.bend.set(-.65, -1.1, -.3);
       else arm.bend.set(-.4 + aiming * .10, -.30, -2.8);
+      if (arm.side > 0 && swingBlend > 0) {
+        // Forehand cut: the fist rides an arc about the shoulder, palm up, the wrist snapping the
+        // blade from trailing behind it to reaching straight out.
+        const angle = THREE.MathUtils.lerp(CUT_FROM, CUT_TO, swing01), snap = THREE.MathUtils.lerp(.35, 1.35, swing01);
+        cutRadial.copy(FORWARD).multiplyScalar(Math.cos(angle)).addScaledVector(CUT_LEFT, -Math.sin(angle));
+        cutTangent.copy(FORWARD).multiplyScalar(Math.sin(angle)).addScaledVector(CUT_LEFT, Math.cos(angle));
+        cutWrist.copy(arm.shoulder).addScaledVector(cutRadial, (arm.upperLength + arm.lowerLength) * .90);
+        cutFingers.copy(cutRadial).multiplyScalar(Math.cos(snap)).addScaledVector(cutTangent, Math.sin(snap));
+        arm.wrist.lerp(cutWrist, swingBlend); arm.fingers.lerp(cutFingers, swingBlend).normalize();
+        arm.palm.lerp(CUT_NORMAL, swingBlend).normalize(); arm.bend.lerp(downBend.set(.6, -1, .3), swingBlend);
+      }
       if (knockBlend > 0) {
         // Downed hands, built in group space where the ground is: braced ahead while dropping to
         // the knees, then the right forearm props the chest off the ground (elbow under the
@@ -762,6 +846,16 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
       basis.makeBasis(basisX, arm.fingers, arm.palm);
       arm.handQuat.setFromRotationMatrix(basis);
       arm.hand.quaternion.copy(arm.foreQuat).invert().multiply(arm.handQuat);
+      if (arm.side > 0) {
+        cutlass.visible = swingBlend > .3 && swingTime < CUT_RETURN + .05;
+        if (cutlass.visible) {
+          // Hilt in the closed palm, blade out of the thumb side, edge leading with the knuckles.
+          cutlass.position.copy(arm.elbow).addScaledVector(foreDir, lowerLength)
+            .addScaledVector(arm.fingers, GLIDER_PALM.y).addScaledVector(arm.palm, GLIDER_PALM.z);
+          basis.makeBasis(cutTangent.copy(arm.palm), basisX, arm.fingers);
+          cutlass.quaternion.setFromRotationMatrix(basis);
+        }
+      }
     }
     // The contact shadow stays under the hips and stretches along the fallen body.
     shadow.visible = player.mode === 'ground';
@@ -774,6 +868,7 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
   return {
     animate,
     fire(weapon = equipped) { recoil = Math.min(1.4, recoil + ({ flintlock: .82, scatter: 1.15, repeater: .38, burst: .48, longshot: 1.3 }[weapon] || .82)); },
+    melee() { swingTime = 0; },
     getMuzzle(targetVector3 = new THREE.Vector3()) {
       const weapon = weapons[equipped], socket = stowed ? weapon.stowedSocket : weapon.socket;
       socket.updateWorldMatrix(true, false);
@@ -787,6 +882,6 @@ function buildNavigator(asset, palette, color, group, { swimming = false } = {})
       for (const skeleton of skeletons) skeleton.dispose();
       for (const node of skeletonNodes) node.userData.navigatorSkeletonDisposed = true;
     },
-    debug: { root, bones, arms, legs, torso, weaponRig, stowRig, weapons, mixer, actions, reachScale, shoulderHeight },
+    debug: { root, bones, arms, legs, torso, weaponRig, stowRig, weapons, cutlass, mixer, actions, reachScale, shoulderHeight },
   };
 }

@@ -575,6 +575,23 @@ export function buildGlider(palette, color = '#eb785d') {
   return { group: glider, grips };
 }
 
+// The crew's cutlass, drawn only while a swing plays. Gripped at the origin with the blade along
+// +Y and its cutting edge toward +Z.
+export function buildCutlass(palette) {
+  const group = new THREE.Group(); group.name = 'pirate-cutlass';
+  const b = new GeoBatch(palette), steel = '#dfe8ea', brass = '#e9b855';
+  const blade = flatShape([[.10, -.026], [.55, -.034], [.86, -.004], [1.06, .085], [.84, .074], [.50, .036], [.10, .034]], .022);
+  // flatShape lies in XZ with its thickness on Y; stand its long axis up.
+  b.add(blade, [.011, 0, 0], [1, 1, 1], [0, 0, Math.PI / 2], steel); blade.dispose();
+  b.add('characterCylinder', [0, -.01, 0], [.026, .20, .026], [0, 0, 0], '#674938');
+  b.add('characterDetail', [0, -.125, 0], [.040, .036, .040], [0, 0, 0], brass);
+  b.add('characterCylinder', [0, .098, .012], [.058, .020, .085], [0, 0, 0], brass);
+  b.line([0, .095, .085], [0, -.02, .112], .013, brass); b.line([0, -.02, .112], [0, -.12, .02], .013, brass);
+  const mesh = b.mesh(); mesh.name = 'cutlass-blade-and-hilt'; group.add(mesh);
+  group.visible = false;
+  return group;
+}
+
 export function buildPirate(palette, color = '#eb785d', { character = 'male' } = {}) {
   const group = new THREE.Group(); group.name = 'pirate'; group.userData.kind = 'pirate';
   const figure = new THREE.Group(); figure.name = 'pirate-figure'; group.add(figure);

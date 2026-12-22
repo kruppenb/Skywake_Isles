@@ -34,6 +34,10 @@ in `.qa/female-character/`; the task IDs identify Meshy's generated inputs. Bear
 are in `.qa/female-no-beard/`; geometry, rig and animation buffers are unchanged by this repair.
 The build also averages split normals at duplicate coordinates on forward facial skin only,
 keeping the coat and hat creases intact.
+Meshy painted her coat at about half the brightness of his, so at gameplay distance she read as
+black beside him. `tools/meshy/grade_coat.mjs`, the build's last step before the manifest, scales
+only her untinted navy texels so the two atlases share one median navy (sRGB 35, 42, 66). It
+changes nothing on a second run, and `test/female-character.test.js` compares the two atlases.
 The crew's coral accent is stored in the embedded RGBA albedo's alpha channel and marked with
 `crewMask: "baseColorAlpha"` and `crewReference` on the opaque material, matching the male shader.
 `test/female-character.test.js` checks the binary rig, sockets, clips, skinned mesh, dimensions,
@@ -186,8 +190,14 @@ Run with `node --test test/player-character.test.js`; it is part of `npm test`.
   `userData.shared` so `world.js`'s `disposeObject` never frees them when one pirate leaves.
   Each pirate is a `SkeletonUtils.clone` with its own material clone and tint uniform
   (`utils/SkeletonUtils.js` was added to the server's served three addons).
-- While loading, or if loading or rig lookup fails, the procedural pirate is shown; the swap
+- `client/main.js` calls `preloadPlayerCharacters` on the welcome screen (chosen pirate first,
+  then the other one and the guns). An asset already in memory is attached synchronously, so
+  boarding, diving and returning to shore never flash the stand-in. Only while a first download
+  is still running, or if loading or rig lookup fails, is the procedural pirate shown; the swap
   happens in place and is logged once. In Node (tests) the loader never starts.
+- The atlases pack hundreds of charts with no gutter, so distant mip levels bled gold piping into
+  the navy as flecks. The crew-tint shader samples 1.5 mip levels sharper (`CREW_LOD_BIAS`) with
+  8x anisotropy.
 - Locomotion: an `AnimationMixer` blends idle / walk / run by speed (full walking pose by
   2 m/s, run cross-fades over 3–6.5 m/s). Walk and run share a continuous phase, sampling from
   the first authored key at 1/30 s to the closing key so there is no held frame at each loop.
@@ -214,6 +224,17 @@ Run with `node --test test/player-character.test.js`; it is part of `npm test`.
   and the hand bone given an explicit grip basis (fingers forward-down and palm inward on the
   firing hand; palm up and in on the support hand; palms inward on the glider bars). Head pitch
   follows `player.pitch`; gliding trails the legs as additive bone rotations.
+- Hands: the finger-curl morph closes the fingers on guns, glider grips and the cutlass, and opens
+  them on cannon rails and when downed.
+- Cutlass (`melee()`, called by `client/world.js` for every `melee` event, own or crewmate's):
+  a 0.42 s forehand cut from high right to low left. The chest winds up and follows, the gun is
+  tucked down in the left hand, and the blade from `buildCutlass` is visible only during the cut.
+  Being downed, gliding or manning a cannon cancels it. The light arc (`orientSlash`) sweeps the
+  same way, ahead of the pirate at every heading. It is presentation only: the server resolves
+  the hit on the key press.
+- Swimming: `trimNavigatorLegs` ends the body in one level hem 12 cm below the hips, cut as a
+  plane in the rest pose and bound to the pelvis alone. The mermaid passes `headLift` so the head
+  rises out of the surge lean and looks where it is swimming.
 - Downed (`player.knockedUntil`): a timed collapse in the style of Fortnite's down-but-not-out,
   not a lean. The knees buckle and the pirate drops onto them chin down, hands braced ahead
   (0.38 s), then topples onto its right side (from 0.26 s, done by 0.74 s) and stays there
@@ -297,8 +318,8 @@ Tests: `node --test test/player-character.test.js` (12/12) and the full `npm tes
 
 ## Known visual residuals (found by looking, not by the tests)
 
-- No finger bones. Hands are rigid wrists posed by IK: at gameplay distance the grips read, in
-  close-up the fingers do not curl around grips or fore-ends and the support hand can float a
+- No finger bones. Hands are rigid wrists posed by IK with one shared finger-curl morph: the
+  fists close, but not to the shape of each grip, and in close-up the support hand can float a
   few centimetres off the wood.
 - The vent lining on the coat back is a thin coral wedge with a slightly serrated edge; the belt
   tab and pocket-flap piping are good. The back is still softer than the front.
@@ -325,3 +346,4 @@ Tests: `node --test test/player-character.test.js` (12/12) and the full `npm tes
 | `client/character-studio.html/.css/.js` | Inspection studio with the Game model view |
 | `tools/meshy/*` | Pipeline scripts (see table above) |
 | `test/player-character.test.js` | Binary contract tests |
+| `test/character-motion.test.js` | Both pirates and both mermaids: synchronous attach, cutlass swing, slash heading, hem, head lift |

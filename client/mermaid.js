@@ -76,13 +76,15 @@ function buildTail(color) {
 
   // Narrow steadily from the coat hem to the fluke. A swell below the cuff
   // made the upper tail look like a separate round abdomen.
-  const radiusAt = t => .085 + .2 * Math.pow(1 - t, 1.15);
+  // The top is slim and shallow enough to sit inside either pirate's coat instead of pushing
+  // through its back, and only ever narrows from there.
+  const radiusAt = t => .076 + .149 * (1 - t), DEPTH = .64;
 
   function frameAt(t, phase, speed, outCenter = center, outTangent = tangent, outSide = sideAxis, outNormal = normal) {
     const moving = clamp(speed / 5, 0, 1), wave = t * t;
     const phaseAt = phase - t * (4.35 + moving * .65), amplitude = .045 + moving * .115;
     const crossFrequency = 3.175 + moving * .48, crossPhase = phase - t * crossFrequency;
-    outCenter.set(Math.sin(phaseAt) * amplitude * wave, -1.95 * t, .025 + .38 * t * t + Math.cos(crossPhase) * amplitude * .16 * wave);
+    outCenter.set(Math.sin(phaseAt) * amplitude * wave, -1.95 * t, .38 * t * t + Math.cos(crossPhase) * amplitude * .16 * wave);
     outTangent.set(
       amplitude * (2 * t * Math.sin(phaseAt) - wave * (4.35 + moving * .65) * Math.cos(phaseAt)),
       -1.95,
@@ -96,7 +98,7 @@ function buildTail(color) {
 
   function pointOnSkin(t, angle, phase, speed, out) {
     frameAt(t, phase, speed, scaleCenter, scaleTangent, scaleSide, scaleNormal);
-    const radius = radiusAt(t), vertical = radius * (.78 - .12 * t);
+    const radius = radiusAt(t), vertical = radius * DEPTH;
     return out.copy(scaleCenter).addScaledVector(scaleSide, Math.cos(angle) * radius).addScaledVector(scaleNormal, Math.sin(angle) * vertical);
   }
 
@@ -104,7 +106,7 @@ function buildTail(color) {
     const position = geometry.attributes.position, vertexColor = geometry.attributes.color;
     for (let i = 0; i <= rings; i++) {
       const t = i / rings; frameAt(t, phase, speed);
-      const radius = radiusAt(t), vertical = radius * (.78 - .12 * t);
+      const radius = radiusAt(t), vertical = radius * DEPTH;
       for (let j = 0; j < sides; j++) {
         const angle = j / sides * Math.PI * 2, index = i * sides + j;
         position.setXYZ(index, center.x + Math.cos(angle) * radius * sideAxis.x + Math.sin(angle) * vertical * normal.x,
@@ -198,6 +200,9 @@ export function buildMermaid(palette, color = '#eb785d', { character = 'male', u
     group.dispatchEvent({ ...event, type: 'character-ready' });
   });
 
+  // A cached body is already attached: take its rest hips now, before any pose moves them.
+  attachTailToWaist();
+
   return {
     group,
     get character() { return pirate.character; },
@@ -214,7 +219,10 @@ export function buildMermaid(palette, color = '#eb785d', { character = 'male', u
       swimPivot.rotation.x += (lean - swimPivot.rotation.x) * (1 - Math.exp(-8 * dt));
       // Keep ground-mode weapon handling, but never feed swimming travel into
       // the walk/run clips. Compensate aim for the body's forward pitch.
-      pirate.animate(time, 0, { ...player, mode: 'ground', pitch: pitch - swimPivot.rotation.x }, pose);
+      // The head also lifts out of that lean, so a surging swimmer looks where it is
+      // going instead of at the seabed.
+      pirate.animate(time, 0, { ...player, mode: 'ground', pitch: pitch - swimPivot.rotation.x },
+        { ...pose, headLift: -swimPivot.rotation.x * .65 });
       const shadow = pirate.group.getObjectByName('pirate-contact-shadow'), glider = pirate.group.getObjectByName('pirate-glider');
       if (shadow) shadow.visible = false;
       if (glider) glider.visible = false;
@@ -225,6 +233,7 @@ export function buildMermaid(palette, color = '#eb785d', { character = 'male', u
       attachTailToWaist(); tail.deform(tailPhase, motion);
     },
     fire(weapon) { recoil = Math.min(1, recoil + (weapon === 'scatter' ? 1 : .65)); pirate.fire(weapon); },
+    melee() { pirate.melee(); },
     getMuzzle(target) { return pirate.getMuzzle(target); },
     setCrewColor(hex) { pirate.setCrewColor(hex); if (typeof hex === 'string') replaceTail(hex); },
     get debug() {

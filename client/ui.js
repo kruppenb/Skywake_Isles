@@ -1076,6 +1076,7 @@ export function createUI(callbacks = {}) {
     get paused() { return paused; },
     get mapOpen() { return mapOpen; },
     get quality() { return settings.quality; },
+    get character() { return normalizeCharacter(refs['character-choices'].querySelector('input:checked')?.value); },
     get menuOpen() { return paused || mapOpen; },
     ready() { show(refs.boot, false); show(refs.topbar, true); show(refs.welcome, true); show(refs['welcome-caption'], true); },
     fatal(message) { lootConnected = false; updateLootContext(); api.clearWeaponPresentation(); show(refs.boot, true); text(refs['boot-title'], 'The island needs a hand.'); text(refs['boot-message'], message); show(refs['boot-retry'], true); },

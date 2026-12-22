@@ -3,8 +3,8 @@
   "id": "skywake-navigator-female",
   "generator": "imagegen multiview concept plates; Meshy 7 multi-image-to-3D and auto-rig; tools/meshy/albedo.py and build_navigator.py (Blender 5.2.1)",
   "glb": "navigator-female.glb",
-  "sha256": "828a46411abdcfc5542910a858c72faa411f267371c7ba30f2f6a8cea99f4fe5",
-  "bytes": 7623232,
+  "sha256": "4027469133f23a89a4975f50a1d7301ab917dade8b84eeeba8384b0a3607984f",
+  "bytes": 7917840,
   "units": "meters",
   "forward": "-Z",
   "up": "+Y",
@@ -31,7 +31,7 @@
       "width": 2048,
       "height": 2048,
       "channels": 4,
-      "embeddedBytes": 4577736,
+      "embeddedBytes": 4872354,
       "decodedBytes": 22369620
     }
   ],

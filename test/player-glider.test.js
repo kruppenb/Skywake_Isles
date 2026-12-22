@@ -40,7 +40,7 @@ test('navigator grips track the swaying handles with thumbs up and fixed arm len
   }
 });
 
-test('glide closes only hand geometry and restores weapon hands without altering other players', async () => {
+test('hands close on glider bars and guns, open when downed, and never alter other players', async () => {
   const model = await character(), other = await character();
   const meshes = [];
   model.group.traverse(node => { if (node.isSkinnedMesh) meshes.push(node); });
@@ -62,12 +62,13 @@ test('glide closes only hand geometry and restores weapon hands without altering
     }
   }
   assert.ok(changed > 100, 'the actual fingers close, not just the wrist orientation');
+  other.animate(1, 0, { mode: 'ground', weapon: 'scatter', knockedUntil: 100 }, { dt: 0, elapsed: 99 });
   model.animate(1, 0, { mode: 'gliding' });
   for (const mesh of meshes) assert.equal(mesh.morphTargetInfluences[0], 1);
   other.group.traverse(node => { if (node.isSkinnedMesh) assert.equal(node.morphTargetInfluences[0], 0); });
   for (const mode of ['ground', 'aboard']) {
     model.animate(2, 0, { mode, weapon: 'scatter' });
-    for (const mesh of meshes) assert.equal(mesh.morphTargetInfluences[0], 0);
+    for (const mesh of meshes) assert.equal(mesh.morphTargetInfluences[0], 1, 'fingers stay closed on a held gun');
   }
   asset.scene.traverse(node => { if (node.isSkinnedMesh) assert.equal(node.geometry.morphAttributes.position, undefined); });
 });

@@ -123,7 +123,19 @@ test('mermaid swaps in a leg-trimmed navigator upper body, preserving the pirate
 });
 
 test('mermaid tail stays on the live waist through fallback, navigator swap, recoil, and deformation', async () => {
-  const palette = makePalette(), asset = await navigatorAsset(), mermaid = buildMermaid(palette, '#4faeb0', { asset });
+  const palette = makePalette(), asset = await navigatorAsset();
+  // A first visit still downloads the body: the fallback swims until the request resolves.
+  const originalLoad = GLTFLoader.prototype.loadAsync, originalWindow = globalThis.window, originalDocument = globalThis.document;
+  let arrive, mermaid;
+  try {
+    globalThis.window = {}; globalThis.document = {};
+    GLTFLoader.prototype.loadAsync = () => new Promise(resolve => { arrive = () => resolve(asset); });
+    mermaid = buildMermaid(palette, '#4faeb0', { url: '/qa-tail-swap.glb' });
+  } finally {
+    GLTFLoader.prototype.loadAsync = originalLoad;
+    if (originalWindow === undefined) delete globalThis.window; else globalThis.window = originalWindow;
+    if (originalDocument === undefined) delete globalThis.document; else globalThis.document = originalDocument;
+  }
   const tailRoot = mermaid.group.getObjectByName('meridian-articulated-tail');
   const topVertexAtWaist = (waist, vertex) => {
     const skin = mermaid.group.getObjectByName('meridian-continuous-crew-tail');
@@ -144,7 +156,7 @@ test('mermaid tail stays on the live waist through fallback, navigator swap, rec
   assert.ok(topVertexAtWaist(fallbackWaist, 0).distanceTo(fallbackRing[0]) < .025 && topVertexAtWaist(fallbackWaist, 4).distanceTo(fallbackRing[1]) < .025,
     'fallback waist rotation carries the whole attachment ring, not only its centre');
 
-  await new Promise(resolve => setTimeout(resolve, 0));
+  arrive(); await new Promise(resolve => setTimeout(resolve, 0));
   mermaid.animate(.4, 4, { mode: 'swimming', weapon: 'scatter' }, { dt: 1 /60 });
   const hips = mermaid.group.getObjectByName('Hips');
   assert.ok(hips, 'loaded navigator supplies the live pelvis');

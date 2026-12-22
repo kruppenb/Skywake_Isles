@@ -40,10 +40,10 @@ const parent = new Map();
 json.nodes.forEach((node, index) => node.children?.forEach(child => parent.set(child, index)));
 const nodeByName = name => json.nodes.findIndex(node => node.name === name);
 
-function decodePngRgba(image) {
-  const view = json.bufferViews[image.bufferView];
-  const start = binaryOffset + (view.byteOffset || 0);
-  const png = bytes.subarray(start, start + view.byteLength);
+function decodePngRgba(image, source = bytes, document = json, offset = binaryOffset) {
+  const view = document.bufferViews[image.bufferView];
+  const start = offset + (view.byteOffset || 0);
+  const png = source.subarray(start, start + view.byteLength);
   assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a');
   const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
   assert.equal(png[24], 8);
@@ -189,6 +189,22 @@ test('crew tint uses an embedded RGBA atlas on opaque material', () => {
       `${tintedFaceSamples}/${faceSamples} head-bound vertices tinted`);
   }
   assert.equal(manifest.crewTint.convention, 'baseColorAlpha');
+});
+
+test('both pirates wear the same navy', async () => {
+  const other = await readFile(new URL('../client/assets/player-character/navigator-meshy.glb', import.meta.url));
+  const medians = [[bytes, json, binaryOffset], (() => { const g = parseGlb(other); return [other, g.json, g.binaryOffset]; })()].map(source => {
+    const { pixels } = decodePngRgba(source[1].images[0], ...source), counts = [0, 1, 2].map(() => new Uint32Array(256));
+    let total = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+      if (pixels[i + 3] || b < 12 || b > 170 || g > b || (b - r) / b < .32) continue;
+      total++; counts[0][r]++; counts[1][g]++; counts[2][b]++;
+    }
+    assert.ok(total > 100000, `navy covers ${total} texels`);
+    return counts.map(channel => { let seen = 0, value = 0; while ((seen += channel[value]) < total / 2) value++; return value; });
+  });
+  medians[0].forEach((value, channel) => assert.ok(Math.abs(value - medians[1][channel]) <= 4, `navy ${medians[0]} against ${medians[1]}`));
 });
 
 test('female chin and jaw texture stay clean-shaven', () => {

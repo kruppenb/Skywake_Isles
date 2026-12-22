@@ -180,7 +180,7 @@ const workVector = new THREE.Vector3(), workMatrix = new THREE.Matrix4();
 const workQuaternion = new THREE.Quaternion(), workScale = new THREE.Vector3();
 
 // ------------------------------------------------------------------- loading --
-const assetPromises = new Map();
+const assetPromises = new Map(), loadedAssets = new Map();
 let warned = false;
 
 // Flags every geometry, material and base-colour map shared, the same contract loadNavigatorAsset
@@ -205,7 +205,11 @@ export function loadWeaponAsset(kind, url = WEAPON_ASSET_URLS[kind]) {
   if (!url) return null;
   let pending = assetPromises.get(kind);
   if (!pending) {
-    pending = new GLTFLoader().loadAsync(url).then(gltf => ({ scene: markWeaponAssetShared(gltf.scene), url, kind }));
+    pending = new GLTFLoader().loadAsync(url).then(gltf => {
+      const loaded = { scene: markWeaponAssetShared(gltf.scene), url, kind };
+      loadedAssets.set(kind, loaded);
+      return loaded;
+    });
     pending.catch(() => { if (assetPromises.get(kind) === pending) assetPromises.delete(kind); });
     assetPromises.set(kind, pending);
   }
@@ -340,6 +344,13 @@ export function upgradeWeapon(weapon, kind, { asset = null, url } = {}) {
   if (asset) { applyWeaponAsset(weapon, kind, asset); return weapon; }
   if (!canLoadInThisRuntime()) return weapon;
   const source = url || WEAPON_ASSET_URLS[kind];
+  // Already in memory: draw the real gun from the first frame instead of after a round trip.
+  const cached = loadedAssets.get(kind);
+  if (cached && cached.url === source) {
+    try { applyWeaponAsset(weapon, kind, cached); }
+    catch (error) { if (!warned) { warned = true; console.warn(`weapon model ${source} is unusable, keeping the procedural gun`, error); } }
+    return weapon;
+  }
   const pending = source ? loadWeaponAsset(kind, source) : null;
   if (pending) pending.then(loaded => {
     if (weapon.disposed) return;
